@@ -1,0 +1,7 @@
+env,N,backend,steps_per_sec
+2,1,cpu_omp,5.4232e+05
+2,10,cpu_omp,4.8820e+06
+2,100,cpu_omp,3.2164e+07
+2,1000,cpu_omp,3.2968e+08
+2,10000,cpu_omp,7.7424e+08
+2,100000,cpu_omp,7.8996e+08

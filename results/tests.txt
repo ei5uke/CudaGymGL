@@ -1,0 +1,4 @@
+CartPole vs Gymnasium: max obs error 1.6e-06, 18 terminations matched
+Acrobot  vs Gymnasium: max obs error 3.0e-06, 0 terminations matched
+MountainCar vs Gymnasium: max obs error 1.2e-06, 20 terminations matched
+All tests passed

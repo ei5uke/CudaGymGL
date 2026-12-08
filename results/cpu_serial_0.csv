@@ -1,0 +1,7 @@
+env,N,backend,steps_per_sec
+0,1,cpu_serial,1.9971e+06
+0,10,cpu_serial,1.4792e+07
+0,100,cpu_serial,4.2483e+07
+0,1000,cpu_serial,5.1899e+07
+0,10000,cpu_serial,5.2338e+07
+0,100000,cpu_serial,5.2166e+07

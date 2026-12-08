@@ -1,0 +1,7 @@
+env,N,backend,steps_per_sec
+2,1,cuda_kernel,3.5928e+05
+2,10,cuda_kernel,3.4431e+06
+2,100,cuda_kernel,3.6679e+07
+2,1000,cuda_kernel,3.4498e+08
+2,10000,cuda_kernel,3.6093e+09
+2,100000,cuda_kernel,1.5320e+10

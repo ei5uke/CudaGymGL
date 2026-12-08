@@ -218,3 +218,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Build outputs
+bench_gpu
+bench_cpu
+viewer
+libcudagym.so
+__pycache__/
+report/*.aux
+report/*.log
+report/*.out
