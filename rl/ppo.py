@@ -1,8 +1,9 @@
 """Minimal PPO (CleanRL-style) on our CUDA environments, to test how many parallel
 instances RL training actually benefits from.
 
-Usage: python rl/ppo.py <CartPole|Acrobot> <num_envs> <seed>
-Prints one CSV line: env,N,seed,solved,env_steps,wall_s,final_return
+Usage: python rl/ppo.py <CartPole|Acrobot|MountainCar> <num_envs> <seed>
+Prints one CSV line: env,N,seed,solved,env_steps,wall_s,final_return,sim_s,policy_s,update_s
+(sim_s = time inside env.step, policy_s = rest of rollout collection, update_s = PPO update)
 Training stops when the mean return of the last 100 episodes reaches the
 Gymnasium threshold, or when the time/step budget runs out.
 """
@@ -17,7 +18,7 @@ import torch.nn as nn
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from cudagym import CudaVecEnv
 
-THRESHOLD = {"CartPole": 475.0, "Acrobot": -100.0}  # Gymnasium reward_threshold
+THRESHOLD = {"CartPole": 475.0, "Acrobot": -100.0, "MountainCar": -110.0}  # Gymnasium reward_threshold
 T = 32            # Rollout length per instance per update
 EPOCHS = 4        # Passes over each batch
 MINIBATCHES = 4   # Minibatches per epoch
@@ -33,6 +34,21 @@ def mlp(n_in, n_out, std):
     return nn.Sequential(*layers)
 
 
+class RunningNorm:
+    """Running mean/variance of observations (as in Stable-Baselines3 VecNormalize)."""
+
+    def __init__(self, dim, dev):
+        self.mean, self.var, self.count = torch.zeros(dim, device=dev), torch.ones(dim, device=dev), 1e-4
+
+    def __call__(self, x):
+        m, v, k = x.mean(0), x.var(0, unbiased=False), x.shape[0]
+        d, tot = m - self.mean, self.count + k
+        self.mean = self.mean + d * k / tot
+        self.var = (self.var * self.count + v * k + d ** 2 * self.count * k / tot) / tot
+        self.count = tot
+        return ((x - self.mean) / torch.sqrt(self.var + 1e-8)).clamp(-10, 10)
+
+
 def train(name, n, seed, dev="cuda"):
     torch.manual_seed(seed)
     env = CudaVecEnv(name, n, seed=seed)
@@ -40,11 +56,13 @@ def train(name, n, seed, dev="cuda"):
     actor, critic = mlp(od, na, 0.01).to(dev), mlp(od, 1, 1.0).to(dev)
     opt = torch.optim.Adam([*actor.parameters(), *critic.parameters()], lr=LR, eps=1e-5)
 
-    obs = torch.tensor(env.reset(seed=seed)[0], device=dev)
+    norm = RunningNorm(od, dev)
+    obs = norm(torch.tensor(env.reset(seed=seed)[0], device=dev))
     buf_o = torch.zeros(T, n, od, device=dev)
     buf_a, buf_lp, buf_r, buf_d, buf_v = (torch.zeros(T, n, device=dev) for _ in range(5))
     ep_ret, recent = np.zeros(n), []
     steps, t0 = 0, time.perf_counter()
+    t_sim = t_upd = 0.0  # Time inside env.step and in PPO updates
 
     while True:
         for t in range(T):  # Collect a rollout: policy on GPU, env step through the wrapper
@@ -52,11 +70,14 @@ def train(name, n, seed, dev="cuda"):
                 logits, v = actor(obs), critic(obs).squeeze(-1)
             dist = torch.distributions.Categorical(logits=logits)
             a = dist.sample()
-            o, r, term, trunc, _ = env.step(a.cpu().numpy())
+            a_host = a.cpu().numpy()
+            ts = time.perf_counter()
+            o, r, term, trunc, _ = env.step(a_host)
+            t_sim += time.perf_counter() - ts
             done = term | trunc
             buf_o[t], buf_a[t], buf_lp[t], buf_v[t] = obs, a, dist.log_prob(a), v
             buf_r[t], buf_d[t] = torch.tensor(r, device=dev), torch.tensor(done, device=dev, dtype=torch.float32)
-            obs = torch.tensor(o, device=dev)
+            obs = norm(torch.tensor(o, device=dev))
             ep_ret += r
             recent.extend(ep_ret[done])
             ep_ret[done] = 0
@@ -66,8 +87,9 @@ def train(name, n, seed, dev="cuda"):
         wall = time.perf_counter() - t0
         if mean >= THRESHOLD[name] or wall > MAX_TIME or steps > MAX_STEPS:
             env.close()
-            return mean >= THRESHOLD[name], steps, wall, mean
+            return mean >= THRESHOLD[name], steps, wall, mean, t_sim, wall - t_sim - t_upd, t_upd
 
+        tu = time.perf_counter()
         with torch.no_grad():  # Generalized advantage estimation (done = episode ended at that step)
             adv, last = torch.zeros_like(buf_r), 0
             next_v = critic(obs).squeeze(-1)
@@ -95,9 +117,11 @@ def train(name, n, seed, dev="cuda"):
                 loss.backward()
                 nn.utils.clip_grad_norm_([*actor.parameters(), *critic.parameters()], 0.5)
                 opt.step()
+        torch.cuda.synchronize()
+        t_upd += time.perf_counter() - tu
 
 
 if __name__ == "__main__":
     name, n, seed = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-    solved, steps, wall, mean = train(name, n, seed)
-    print(f"{name},{n},{seed},{int(solved)},{steps},{wall:.2f},{mean:.1f}", flush=True)
+    solved, steps, wall, mean, t_sim, t_pol, t_upd = train(name, n, seed)
+    print(f"{name},{n},{seed},{int(solved)},{steps},{wall:.2f},{mean:.1f},{t_sim:.2f},{t_pol:.2f},{t_upd:.2f}", flush=True)

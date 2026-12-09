@@ -36,6 +36,19 @@ fig.legend(h, l, loc="lower center", ncol=3, frameon=False, fontsize=7, columnsp
 fig.tight_layout(rect=(0, 0.17, 1, 1))
 fig.savefig(os.path.join(ROOT, "report", "fig_throughput.pdf"))
 
+# Figure 2: share of step time spent crossing to the host (wrapper vs kernel only, same kernel)
+k = df[df.backend == "cuda_kernel"].set_index(["env", "N"]).steps_per_sec
+w = df[df.backend == "cuda_python"].set_index(["env", "N"]).steps_per_sec
+share = 100 * (1 - w / k)
+fig, ax = plt.subplots(figsize=(3.6, 2.4))
+for env, (col, m) in enumerate([("#2a78d6", "o"), ("#eb6834", "s"), ("#1baf7a", "^")]):
+    ax.plot(share.loc[env].index, share.loc[env].values, color=col, marker=m, lw=1.5, ms=4, label=NAMES[env])
+ax.set(xscale="log", ylim=(90, 100), xlabel="parallel instances N", ylabel="step time in transfers (%)")
+ax.grid(alpha=0.3, lw=0.5)
+ax.legend(frameon=False, fontsize=7.5, loc="upper left")
+fig.tight_layout()
+fig.savefig(os.path.join(ROOT, "report", "fig_transfer.pdf"))
+
 # Table: throughput at N = 10^5
 big = df[df.N == 10**5].pivot(index="backend", columns="env", values="steps_per_sec")
 rows = []

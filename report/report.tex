@@ -4,6 +4,12 @@
 \usepackage{booktabs}
 \usepackage{amssymb}
 \usepackage{indentfirst}  % Indent the first paragraph of each section too
+\usepackage{float}        % [H]: keep a figure exactly where it is written
+\usepackage{xcolor}
+\usepackage{listings}
+\lstset{basicstyle=\small\ttfamily, backgroundcolor=\color{black!5}, frame=single,
+  rulecolor=\color{black!20}, framesep=6pt, columns=fullflexible, keepspaces=true,
+  commentstyle=\color{black!55}\itshape, keywordstyle=\bfseries, language=C}
 \usepackage[hidelinks]{hyperref}
 
 \title{CudaGymGL: GPU-Batched Physics Environments for RL,\\with Real-Time OpenGL Rendering}
@@ -14,19 +20,25 @@
 \maketitle
 
 \section{Problem}
-Reinforcement learning (RL) agents learn from millions of simulation steps.
-The policy usually trains on a GPU, but standard environments such as Gymnasium's
-run on the CPU, so observations and actions cross the CPU--GPU boundary every step.
-This project writes three simple environments as CUDA kernels, where one GPU thread
-simulates one environment instance, and asks three questions:
-how fast can batched environments run on a GPU, how much of that speed
-survives once data is copied to the host every step, and does RL training actually need it?
+A robot cannot perform a task out of the box; it must first learn a behavior
+\emph{policy}. A common approach is reinforcement learning (RL). Here, a robot / agent
+performs actions and receives rewards, usually in a simulated environment~\cite{towers2024gymnasium}.
+The policy is often parameterized as a neural network trained on the GPU and
+standard simulators such as Gymnasium's run on the CPU, as in the Atari DQN setup~\cite{mnih2015dqn}.
+This setup copies data between the CPU and GPU millions of times per training run, which is
+widely seen as a major overhead.
+Our project re-writes three simple Gymnasium environments as CUDA kernels, where one GPU thread
+simulates one environment instance, and asks three questions: (1) how fast can batched 
+environments run on a GPU, (2) how much of that speed survives once data is copied to 
+the host every step, and (3) does RL training actually need it?
 
 \section{Method}
-\textbf{Environments.} Three Gymnasium classic-control environments, with the same
-equations, constants, time limits and rewards as \texttt{CartPole-v1} (cart and pole,
-explicit Euler, 500 steps), \texttt{Acrobot-v1} (two-link arm, RK4, 500 steps) and
-\texttt{MountainCar-v0} (car in a valley, 200 steps). As in an MD code, each step
+\textbf{Environments.} We first start with three Gymnasium~\cite{towers2024gymnasium} classic control
+environments, inherited from OpenAI Gym~\cite{brockman2016gym}: 
+\texttt{CartPole-v1} (cart and pole, explicit Euler, 500 steps), \texttt{Acrobot-v1} 
+(two-link arm, RK4, 500 steps) and \texttt{MountainCar-v0} (car in a valley, 200 steps). 
+We then re-write each with the same dynamics, constants, rewards, etc. in a CUDA kernel.
+As in an MD code, each step
 computes forces from the state, then updates velocities and positions.
 
 \textbf{CUDA kernels.} The physics of one instance lives in a header shared by the GPU
@@ -36,13 +48,25 @@ and the environment type and instance count in \texttt{\_\_constant\_\_} memory.
 Each thread steps its instance, writes observation, reward and termination flags,
 and resets its instance when the episode ends. Random actions and resets use a
 per-instance xorshift generator, so a benchmark can run entirely on the GPU.
-\begin{verbatim}
+
+The core of the step kernel is the loop below. Each thread starts at its global index
+and jumps ahead by the total number of threads (both shown in the loop header),
+so every instance is handled exactly once even when
+there are more instances than threads. For each instance, the thread picks an action, 
+advances the physics by one step, and writes the new observation:
+
+\begin{center}
+\begin{minipage}{0.86\linewidth}
+\begin{lstlisting}
+// Start: global thread index. Stride: total number of threads.
 for (int i=blockIdx.x*blockDim.x+threadIdx.x; i<DN; i+=nthreads*nblocks) {
-  int act = a ? a[i] : (int)(rand_uniform(seed+i)*na);
+  int act = a ? a[i] : (int)(rand_uniform(seed+i)*na);  // Action
   env_update(DENV, s+sd*i, t+i, seed+i, act, r+i, term+i, trunc+i);
-  env_obs(DENV, s+sd*i, o+od*i);
+  env_obs(DENV, s+sd*i, o+od*i);                       // Observation
 }
-\end{verbatim}
+\end{lstlisting}
+\end{minipage}
+\end{center}
 
 \textbf{Gymnasium wrapper.} The kernels are built into a shared library
 (\texttt{nvcc -shared}) and loaded with Python \texttt{ctypes} as a
@@ -61,20 +85,21 @@ launches the kernel, and copies results back.
 \end{figure}
 
 \section{Setup}
-One laptop: NVIDIA GeForce RTX 5060 Laptop GPU (8 GB, CUDA 13.4) and
-AMD Ryzen 9 270 (8 cores, 16 threads, gcc 13.3 \texttt{-O3}).
-Each point is environment steps per second with random actions,
-measured over at least 0.5\,s of wall-clock time, for $N = 1$ to $10^5$ parallel instances. We stop at $10^5$ because of RAM: Gymnasium's
-\texttt{SyncVectorEnv} keeps one Python object per instance (about 5\,KB each), so $10^6$
-instances would need about 5\,GB, near the 6\,GB free on this laptop.
+This project is performed on my personal laptop: NVIDIA GeForce RTX 5060 Laptop GPU 
+(8 GB, CUDA 13.4) and AMD Ryzen 9 270 (8 cores, 16 threads, gcc 13.3 \texttt{-O3}).
+We first collect data on the speed of the simulations, where each data point is 
+environment steps per second with random actions, measured over at least 0.5\,s of wall-clock 
+time, for $N = 1$ to $10^5$ parallel instances. We stop at $10^5$ due to RAM limits: Gymnasium's \texttt{SyncVectorEnv} keeps one Python
+object per instance (about 5\,KB each), so $10^6$ instances would need about 5\,GB, near the
+6\,GB free on this laptop.
 
-\textbf{Backends compared.} Five backends fall into three groups
-(Table~\ref{tab:backends}). The two GPU backends run the \emph{same} CUDA kernel;
-they differ only in what happens around it each step. The two CPU backends run
-the \emph{same} C physics as the kernel, so GPU vs.\ CPU is a fair comparison of hardware.
+\textbf{Backend Approaches.} We test five backend approaches, which fall into three groups
+(Table~\ref{tab:backends}). The two GPU backends run the same CUDA kernel: one calls it alone, with all data kept
+on the GPU, and the other calls it through our Gymnasium wrapper.
+The two CPU backends run the same C physics as the kernel, 
+so GPU vs.\ CPU is a fair comparison of hardware.
 The Gymnasium backend is the original Python environment, the reference
-that an RL user would otherwise run. None of our backends call Gymnasium's physics;
-the wrapper only borrows Gymnasium's \texttt{VectorEnv} interface.
+that an RL user would otherwise run.
 
 \begin{table}[h]
   \centering
@@ -85,18 +110,18 @@ the wrapper only borrows Gymnasium's \texttt{VectorEnv} interface.
     \toprule
     Backend & Physics & Per step \\
     \midrule
-    \multicolumn{3}{@{}l}{\emph{GPU (this project)}} \\
-    \quad CUDA, kernel only & CUDA kernel & One kernel launch. Actions are drawn on the GPU and no
-      data leaves it. Best case: simulator and policy both live on the GPU. \\
+    \multicolumn{3}{@{}l}{\emph{GPU}} \\
+    \quad CUDA, kernel only & CUDA kernel & One kernel launch. Actions are drawn on the GPU, so no data leaves it
+      (best case: simulator and policy both on the GPU). \\
     \quad CUDA via Gymnasium wrapper & CUDA kernel & Same kernel, called from Python through our
       Gymnasium \texttt{VectorEnv} (\texttt{ctypes}). Each step copies actions to the GPU and
       observations, rewards and done flags back as NumPy arrays, like any Gymnasium env. \\
     \midrule
-    \multicolumn{3}{@{}l}{\emph{CPU (this project, same physics)}} \\
-    \quad CPU serial C & C (\texttt{physics.h}) & A plain \texttt{for} loop over the $N$ instances on one core. \\
+    \multicolumn{3}{@{}l}{\emph{CPU}} \\
+    \quad CPU serial C & C (\texttt{physics.h}) & A \texttt{for} loop over the $N$ instances on one core. \\
     \quad CPU OpenMP, 16 threads & C (\texttt{physics.h}) & \texttt{\#pragma omp parallel}: each of 16 threads takes a contiguous block of instances by its \texttt{omp\_get\_thread\_num()}, as in \texttt{hmd.c}. \\
     \midrule
-    \multicolumn{3}{@{}l}{\emph{Gymnasium (reference, Python)}} \\
+    \multicolumn{3}{@{}l}{\emph{Gymnasium}} \\
     \quad Gymnasium sync vector & Gymnasium & \texttt{SyncVectorEnv}: a Python loop over $N$ separate single-instance
       environment objects. The default way to batch any Gymnasium env. \\
     \bottomrule
@@ -104,11 +129,6 @@ the wrapper only borrows Gymnasium's \texttt{VectorEnv} interface.
 \end{table}
 
 \section{Results}
-\textbf{Correctness.} From the same start state and actions, CUDA observations match
-Gymnasium to within $2\times10^{-6}$ (CartPole), $3\times10^{-6}$ (Acrobot) and
-$1\times10^{-6}$ (MountainCar) over 20 episodes each, with identical termination steps;
-the error is float32 vs.\ float64 rounding.
-
 \begin{figure}[h]
   \centering
   \includegraphics[width=\linewidth]{fig_throughput.pdf}
@@ -129,70 +149,155 @@ the error is float32 vs.\ float64 rounding.
   \end{tabular}
 \end{table}
 
-\textbf{Throughput.} The GPU kernel overtakes serial C between 100 and 1000 parallel instances, depending on the environment,
+\textbf{Throughput.} The GPU kernel overtakes serial C between
+100 and 1000 parallel instances, depending on the environment,
 and peaks at $N=10^5$ with $6.7\times10^{9}$ (CartPole), $3.7\times10^{9}$ (Acrobot) and
 $1.5\times10^{10}$ (MountainCar) steps/s (Fig.~\ref{fig:throughput}, Table~\ref{tab:big}).
-There it is 117--353$\times$ faster than serial C and 14--40$\times$ faster than OpenMP
-on 16 threads; Acrobot gains most because its RK4 step does the most arithmetic per instance.
-With few instances the CPU wins, because one kernel launch costs a few
+At $N=10^5$ the GPU kernel is 117--353$\times$ faster than serial C and 14--40$\times$ faster
+than OpenMP on 16 threads.
+Note that with few instances the CPU wins since one kernel launch costs a few
 microseconds while one CPU step costs nanoseconds.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.5\linewidth]{fig_transfer.pdf}
+  \caption{Share of each step spent crossing between GPU and host in the Gymnasium wrapper:
+  $1 - $ (wrapper rate / kernel-only rate), from Fig.~\ref{fig:throughput}.}
+  \label{fig:transfer}
+\end{figure}
 
 \textbf{Transfer cost.} The wrapper runs the same kernel, so the gap between it and
 the kernel-only curve is the cost of crossing to the host every step (\texttt{cudaMemcpy}
-plus Python calls). That cost takes 92--99\% of the step time for all three environments at every $N$.
-At $N=10^5$ it drops CartPole from 6.7 to 0.13 billion steps/s, 3.6$\times$ slower than OpenMP;
+plus Python calls). Fig.~\ref{fig:transfer} plots this share of the step time,
+$1 - {}$(wrapper rate / kernel-only rate), from the curves in Fig.~\ref{fig:throughput}:
+it is 92--99\% for all three environments at every $N$. At $N=10^5$ (Table~\ref{tab:big}) it drops CartPole from 6.7 to 0.13 billion steps/s, 3.6$\times$ slower than OpenMP;
 only Acrobot, with the most arithmetic per step, stays ahead of OpenMP (1.2$\times$).
 Still, the wrapper beats Gymnasium's \texttt{SyncVectorEnv} by 1{,}600--4{,}000$\times$ at $N=10^5$,
 since \texttt{SyncVectorEnv} steps its instances one by one in Python and stays flat at
 $3\times10^{4}$--$2\times10^{5}$ steps/s for every $N$.
 
 \section{Does Training Need This Speed?}
-The benchmarks above measure the simulator alone. To see how many parallel instances
-RL actually benefits from, we train PPO on CartPole and Acrobot with
+The benchmarks above measure isolated simulator performance; more important is how this affects
+RL training. To see the parallelization's benefits, we train PPO on all three environments with
 $N = 1$ to $16{,}384$ instances and 3 seeds each, and stop when the mean return of the
-last 100 episodes reaches Gymnasium's threshold (475 and $-100$) or after 120\,s.
+last 100 episodes reaches Gymnasium's threshold (475 for CartPole, $-100$ for Acrobot,
+$-110$ for MountainCar) or after 120\,s.
 
-\textbf{Setup.} A minimal CleanRL-style PPO (\texttt{rl/ppo.py}): separate actor and critic
+\textbf{Setup.} A minimal PPO~\cite{schulman2017ppo} in the single-file style of
+CleanRL~\cite{huang2022cleanrl} (\texttt{rl/ppo.py}): separate actor and critic
 MLPs (two hidden layers of 64), rollouts of $T=32$ steps per instance, 4 epochs of
 4 minibatches per update, Adam with learning rate $2.5\times10^{-4}$, $\gamma=0.99$,
-$\lambda=0.95$, clip 0.2, entropy coefficient 0.01, value coefficient 0.5, and gradient-norm clip 0.5. The policy runs on the GPU with PyTorch; the environments run on the GPU
-through our Gymnasium wrapper. Only $N$ changes between runs, so each update uses a
-batch of $32N$ steps.
+$\lambda=0.95$, clip 0.2, entropy coefficient 0.01, value coefficient 0.5, and gradient-norm clip 0.5.
+Observations are normalized by a running mean and variance, as in Stable-Baselines3's
+\texttt{VecNormalize}~\cite{raffin2021sb3}; without it, PPO never solves MountainCar, whose
+velocity input is only about 0.07. The policy runs on the GPU with PyTorch; the environments run
+on the GPU through our Gymnasium wrapper. Only $N$ changes between runs, so each PPO iteration
+collects a batch of $32N$ steps and then updates the policy on it.
 
-\begin{figure}[ht]
+\begin{figure}[H]
   \centering
   \includegraphics[width=\linewidth]{fig_rl.pdf}
-  \caption{PPO wall-clock time to reach Gymnasium's solved threshold (top) and parallel
-  efficiency $E(N) = T(4)\,/\,(T(N)\cdot N/4)$ (bottom) vs.\ number of parallel instances.
-  Mean $\pm$ standard error over solved seeds; $N=1$ is omitted because at most 1 of 3 seeds
-  solved within 120\,s.}
+  \caption{PPO wall-clock time to reach Gymnasium's solved threshold (top) and speedup
+  $S(N) = T(16)/T(N)$ over $N=16$ instances (bottom; dashed: ideal linear speedup $N/16$)
+  vs.\ number of parallel instances. Mean $\pm$ standard error over 3 seeds. Points are shown
+  only where at least 2 of 3 seeds solved within 120\,s (CartPole and MountainCar fail at
+  $N=1$; MountainCar also at $N=4$).}
   \label{fig:rl}
 \end{figure}
 
-\textbf{Results.} More instances help only up to a point (Fig.~\ref{fig:rl}).
-Wall-clock time to solve drops from 59\,s ($N=4$) to about 20\,s for CartPole by $N=256$,
-and from 21\,s to about 6\,s for Acrobot, then stays flat; at $N=16{,}384$ both slow down
-again (33\,s and 6\,s). With $N=1$, CartPole never solves in 120\,s and Acrobot solves in
-1 of 3 seeds. Parallel efficiency, the strong-scaling measure from class, falls almost as
-$1/N$: 0.5 at $N=16$, about 0.15 at $N=64$ and about 0.01 at $N=1024$. Each extra instance adds
-samples, but each update only averages over a bigger batch, while PPO still needs about
-250--300 updates on CartPole (40--140 on Acrobot); the extra samples are mostly wasted.
+\textbf{Results.} We find that more instances help only up to a point (Fig.~\ref{fig:rl}, top). 
+Notably, the best mean time to solve is 14\,s for CartPole ($N=256$), 10\,s for 
+Acrobot ($N=4096$) and 24\,s for
+MountainCar ($N=4096$), down from 26\,s, 21\,s and 72\,s at $N=16$. Beyond that, time stays flat
+or grows; at $N=16{,}384$ all three slow down again. Fig.~\ref{fig:rl} (bottom) shows the same
+data as speedup over $N=16$. The ideal line is what we would get if training time fell in
+proportion to $N$, i.e.\ if $16\times$ more instances solved the task $16\times$ faster. The measured
+speedup stops at 1.9$\times$ (CartPole), 2.1$\times$ (Acrobot) and 3.0$\times$ (MountainCar), while the ideal
+at $N=4096$ is 256$\times$. The gap between the two curves showcases the diminishing return: past a few
+hundred instances, adding more barely shortens training.
 
-\textbf{Where the time goes.} Even the fastest runs consume at most $4\times10^{6}$
-environment steps per second. That is 30$\times$ below our wrapper's speed, over 100$\times$
-below 16-thread OpenMP on CartPole, and over 1{,}000$\times$ below the CUDA kernel alone.
-For these environments the simulator is never the bottleneck; the policy's forward and
-backward passes are. A CPU simulator with a few hundred parallel instances is enough.
+We hypothesize this occurs because PPO needs only a modest number of updates, and each update does not need a
+huge batch. The policies solve these tasks in about 120--390 PPO iterations (CartPole and Acrobot)
+or 320--1{,}060 (MountainCar), and the count stops dropping once $N$ reaches a few hundred
+(Table~\ref{tab:rl}). Larger $N$ only makes each batch bigger; the extra samples change the
+average gradient very little, so they mostly go unused.
+
+\begin{table}[H]
+  \centering
+  \caption{Where PPO training time goes (mean over 3 seeds): share of wall-clock time in the
+  simulator (\texttt{env.step}), in policy inference during rollouts, and in PPO updates;
+  environment steps consumed per second; PPO iterations to solve; and time per iteration.}
+  \label{tab:rl}
+  \small
+  \begin{tabular}{lrrrrrrr}
+    \toprule
+    Environment & $N$ & Simulator & Policy & Update & M steps/s & Iterations & ms/iteration \\
+    \midrule
+    \csname @@input\endcsname table_rl.tex % primitive \input, safe inside tabular
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\textbf{Where the time goes.} We report how time is allocated during training (Table~\ref{tab:rl}).
+Each PPO iteration takes about 70\,ms for every $N$ from 1 to
+4{,}096, and doubles only at $N=16{,}384$, where the GPU starts to fill up.
+That time is spent almost entirely on the neural network: about 37\% on policy inference during
+the 32 rollout steps and about 60\% on the 16 gradient steps of the update. Each of these is a
+sequence of small GPU kernel launches and Python calls whose cost hardly depends on the batch
+size. Meanwhile, the simulator takes only 3--4\%. Because the iteration time is fixed, training consumes
+environment steps at only $32N/70\,\mathrm{ms}$, at most $4\times10^{6}$ steps/s, which is 30$\times$
+below our wrapper's speed, over 100$\times$ below 16-thread OpenMP on CartPole, and over
+1{,}000$\times$ below the CUDA kernel alone. The low rate is therefore set by the policy, not by the
+simulator: even an infinitely fast simulator would remove at most 4\% of the training time.
+For these environments, a CPU simulator with a few hundred parallel instances is enough.
 
 \section{Conclusion}
 Simple RL environments map well to one-thread-per-instance CUDA kernels: billions of
-steps per second once $N \gtrsim 10^4$. But two limits keep this speed from mattering
-for environments this cheap. First, the host--device copy, not the physics, sets the
-speed: with a copy every step, a 16-thread CPU beats the GPU for CartPole and MountainCar,
-and trails it by only 1.2$\times$ for Acrobot. Second, PPO itself gains nothing beyond about
-$10^2$ parallel instances, and consumes only millions of steps per second, which a CPU
-already supplies. GPU simulation pays off for environments whose physics is expensive
-enough to make the simulator the bottleneck, and when the policy stays on the GPU so
-observations never leave the device.
+steps per second once $N \gtrsim 10^4$. Nevertheless, two limitations cap the benefit
+of this speedup. First, the host--device copy, not the physics, sets the
+speed: with a copy every step, a 16-thread CPU beats our GPU wrapper for CartPole and MountainCar,
+and trails it by only 1.2$\times$ for Acrobot. Second, PPO gains little beyond a few hundred
+parallel instances, and spends 96\% of its time on the policy, consuming only millions of
+steps per second, which a CPU already supplies.
+
+GPU simulation pays off when the physics is expensive enough to make the simulator the
+bottleneck, and when the policy stays on the GPU so observations never leave the device.
+State-of-the-art robot learning already works this way. Isaac Gym~\cite{makoviychuk2021isaacgym}
+runs thousands of articulated robots with contacts on one GPU, and its successor
+Isaac Lab~\cite{mittal2025isaaclab} adds GPU sensors and rendering; mjlab~\cite{zakka2026mjlab} pairs Isaac Lab's
+design with MuJoCo Warp; and Brax~\cite{freeman2021brax} runs rigid-body physics on accelerators
+in JAX. With such setups, Rudin et al.~\cite{rudin2022walk} train legged locomotion with thousands
+of parallel robots in minutes. Our results show the other side: for simple
+environments like the classic Gymnasium tasks, the same design adds speed that training cannot use.
+
+\clearpage
+\begin{thebibliography}{99}
+\small
+\bibitem{brockman2016gym} G.~Brockman, V.~Cheung, L.~Pettersson, J.~Schneider, J.~Schulman, J.~Tang, and W.~Zaremba.
+  OpenAI Gym. \emph{arXiv:1606.01540}, 2016.
+\bibitem{towers2024gymnasium} M.~Towers et al. Gymnasium: A standard interface for reinforcement learning
+  environments. \emph{NeurIPS Datasets and Benchmarks}, 2025. \emph{arXiv:2407.17032}.
+\bibitem{mnih2015dqn} V.~Mnih et al. Human-level control through deep reinforcement learning.
+  \emph{Nature}, 518:529--533, 2015.
+\bibitem{schulman2017ppo} J.~Schulman, F.~Wolski, P.~Dhariwal, A.~Radford, and O.~Klimov.
+  Proximal policy optimization algorithms. \emph{arXiv:1707.06347}, 2017.
+\bibitem{huang2022cleanrl} S.~Huang, R.~F.~J.~Dossa, C.~Ye, J.~Braga, D.~Chakraborty, K.~Mehta, and J.~G.~M.~Ara\'ujo.
+  CleanRL: High-quality single-file implementations of deep reinforcement learning algorithms.
+  \emph{Journal of Machine Learning Research}, 23(274):1--18, 2022.
+\bibitem{raffin2021sb3} A.~Raffin, A.~Hill, A.~Gleave, A.~Kanervisto, M.~Ernestus, and N.~Dormann.
+  Stable-Baselines3: Reliable reinforcement learning implementations.
+  \emph{Journal of Machine Learning Research}, 22(268):1--8, 2021.
+\bibitem{makoviychuk2021isaacgym} V.~Makoviychuk et al. Isaac Gym: High performance GPU-based physics
+  simulation for robot learning. \emph{NeurIPS Datasets and Benchmarks}, 2021. \emph{arXiv:2108.10470}.
+\bibitem{mittal2025isaaclab} M.~Mittal et al. Isaac Lab: A GPU-accelerated simulation framework for
+  multi-modal robot learning. \emph{arXiv:2511.04831}, 2025.
+\bibitem{zakka2026mjlab} K.~Zakka, Q.~Liao, B.~Yi, L.~Le~Lay, K.~Sreenath, and P.~Abbeel.
+  mjlab: A lightweight framework for GPU-accelerated robot learning. \emph{arXiv:2601.22074}, 2026.
+\bibitem{freeman2021brax} C.~D.~Freeman, E.~Frey, A.~Raichuk, S.~Girgin, I.~Mordatch, and O.~Bachem.
+  Brax: A differentiable physics engine for large scale rigid body simulation.
+  \emph{NeurIPS Datasets and Benchmarks}, 2021. \emph{arXiv:2106.13281}.
+\bibitem{rudin2022walk} N.~Rudin, D.~Hoeller, P.~Reist, and M.~Hutter. Learning to walk in minutes using
+  massively parallel deep reinforcement learning. \emph{Conference on Robot Learning (CoRL)}, 2022.
+\end{thebibliography}
 
 \end{document}

@@ -29,15 +29,14 @@ Simulations: CartPole, Acrobot (a swinging two-link arm) and MountainCar (a car 
 ## 4. Expected results
 - **Speed:** steps per second as the number of parallel instances grows from 1 to 100,000. Compare the normal CPU version against our all-GPU version. We expect the GPU to pull far ahead **ONLY** at large counts. This is because these Gymnasium toy environments are actually very simple for the CPU to produce millions of parallel instances. Herein, GPU parallelization should not truly accelerate learning much.
 - **Copying cost:** measure how much time CPU-to-GPU copying takes per step, and how much we save by removing it.
-- **Correctness:** GPU results match the original Gymnasium simulation step for step.
 - **Demo:** a live window showing many simulations at once.
+
 ## 5. Results
 Full write-up: [`report/report.pdf`](report/report.pdf). Measured on an RTX 5060 Laptop GPU and a 16-thread Ryzen 9 270:
-- **Correct:** CUDA CartPole, Acrobot and MountainCar match Gymnasium to within 3e-6, with identical episode ends.
 - **Fast on the GPU alone:** up to 15 billion MountainCar and 6.7 billion CartPole steps/s; at 100,000 parallel instances, 117-353x serial C and 14-40x OpenMP.
 - **Copies dominate:** through our Gymnasium wrapper, copying data to and from the CPU every step takes 92-99% of step time, so the GPU only pays off when training stays on the GPU too.
 - **Wrapper:** our Gymnasium `VectorEnv` still runs 1,600-4,000x faster than Gymnasium's `SyncVectorEnv` at 100,000 parallel instances.
-- **Training does not need it:** PPO on CartPole and Acrobot stops getting faster beyond about 100 parallel instances and uses at most 4 million steps/s, which a CPU already supplies.
+- **Training does not need it:** PPO on all three environments gets at most 2-3x faster beyond 16 parallel instances and stops improving past a few hundred; the simulator takes only 3-4% of training time, and training uses at most 4 million steps/s, which a CPU already supplies.
 
 <p align="center"><img src="assets/throughput.png" width="700" alt="Steps per second vs number of parallel instances"></p>
 
@@ -46,10 +45,10 @@ Full write-up: [`report/report.pdf`](report/report.pdf). Measured on an RTX 5060
 make                          # libcudagym.so, bench_gpu, bench_cpu (needs nvcc, gcc)
 make viewer                   # OpenGL viewer (needs freeglut, e.g. apt install freeglut3-dev)
 ./viewer 0                    # 0 = CartPole, 1 = Acrobot, 2 = MountainCar
-python tests/test_envs.py     # correctness checks against Gymnasium
+python tests/test_envs.py     # (optional) correctness checks against Gymnasium
 bash bench/run_all.sh         # all benchmarks -> results/*.csv
 python bench/plot.py          # figures + table for the report
-bash rl/sweep.sh              # PPO vs number of parallel instances -> results/rl.csv (~30 min)
+bash rl/sweep.sh              # PPO vs number of parallel instances -> results/rl.csv (~1.5 h)
 python rl/plot_rl.py          # training figure for the report
 make report                   # report/report.pdf (runs pdflatex twice)
 ```
