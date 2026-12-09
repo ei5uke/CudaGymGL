@@ -24,11 +24,11 @@ A robot cannot perform a task out of the box; it must first learn a behavior
 \emph{policy}. A common approach is reinforcement learning (RL). Here, a robot / agent
 performs actions and receives rewards, usually in a simulated environment~\cite{towers2024gymnasium}.
 The policy is often parameterized as a neural network trained on the GPU and
-standard simulators such as Gymnasium's run on the CPU, as in the Atari DQN setup~\cite{mnih2015dqn}.
+standard simulators such as Gymnasium's run on the CPU~\cite{mnih2015dqn}.
 This setup copies data between the CPU and GPU millions of times per training run, which is
 widely seen as a major overhead.
-Our project re-writes three simple Gymnasium environments as CUDA kernels, where one GPU thread
-simulates one environment instance, and asks three questions: (1) how fast can batched 
+To eliminate such overhead, our project re-writes three simple Gymnasium environments as CUDA kernels 
+and asks three questions: (1) how fast can batched 
 environments run on a GPU, (2) how much of that speed survives once data is copied to 
 the host every step, and (3) does RL training actually need it?
 
@@ -38,8 +38,6 @@ environments, inherited from OpenAI Gym~\cite{brockman2016gym}:
 \texttt{CartPole-v1} (cart and pole, explicit Euler, 500 steps), \texttt{Acrobot-v1} 
 (two-link arm, RK4, 500 steps) and \texttt{MountainCar-v0} (car in a valley, 200 steps). 
 We then re-write each with the same dynamics, constants, rewards, etc. in a CUDA kernel.
-As in an MD code, each step
-computes forces from the state, then updates velocities and positions.
 
 \textbf{CUDA kernels.} The physics of one instance lives in a header shared by the GPU
 and CPU code, so both run identical math. The step kernel follows the class pattern
@@ -189,9 +187,7 @@ MLPs (two hidden layers of 64), rollouts of $T=32$ steps per instance, 4 epochs 
 4 minibatches per update, Adam with learning rate $2.5\times10^{-4}$, $\gamma=0.99$,
 $\lambda=0.95$, clip 0.2, entropy coefficient 0.01, value coefficient 0.5, and gradient-norm clip 0.5.
 Observations are normalized by a running mean and variance, as in Stable-Baselines3's
-\texttt{VecNormalize}~\cite{raffin2021sb3}; without it, PPO never solves MountainCar, whose
-velocity input is only about 0.07. The policy runs on the GPU with PyTorch; the environments run
-on the GPU through our Gymnasium wrapper. Only $N$ changes between runs, so each PPO iteration
+\texttt{VecNormalize}~\cite{raffin2021sb3}. Only $N$ changes between runs, so each PPO iteration
 collects a batch of $32N$ steps and then updates the policy on it.
 
 \begin{figure}[H]
