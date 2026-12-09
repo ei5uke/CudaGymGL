@@ -12,7 +12,7 @@ In **reinforcement learning (RL)**, an AI "agent" learns a task by trying action
 The agent needs **millions** of these tries to learn. So the speed of the simulation matters a lot.
 
 ## 2. The problem: data keeps crossing between CPU and GPU
-The AI model usually trains on the **GPU**, but popular RL simulations (like the ones in the **Gymnasium** library) run on the **CPU**. So every step, data must be copied back and forth: simulation results go to the GPU, and the model's actions come back to the CPU. Each copy is slow, and it happens millions of times.
+The AI model usually trains on the **GPU**, but popular RL simulations (like the ones in the **Gymnasium** library) run on the **CPU**. So every step, data must be copied back and forth: simulation results go to the GPU, and the model's actions come back to the CPU. This happens millions of times per training run and is widely seen as a major overhead. This project tests how much it really matters.
 
 <p align="center"><img src="assets/cpu_gpu_today.svg" width="640" alt="Today: simulation on the CPU and training on the GPU, with data copied between them every step"></p>
 
@@ -36,7 +36,7 @@ Full write-up: [`report/report.pdf`](report/report.pdf). Measured on an RTX 5060
 - **Fast on the GPU alone:** up to 15 billion MountainCar and 6.7 billion CartPole steps/s; at 100,000 parallel instances, 117-353x serial C and 14-40x OpenMP.
 - **Copies dominate:** through our Gymnasium wrapper, copying data to and from the CPU every step takes 92-99% of step time, so the GPU only pays off when training stays on the GPU too.
 - **Wrapper:** our Gymnasium `VectorEnv` still runs 1,600-4,000x faster than Gymnasium's `SyncVectorEnv` at 100,000 parallel instances.
-- **Training does not need it:** PPO on all three environments gets at most 2-3x faster beyond 16 parallel instances and stops improving past a few hundred; the simulator takes only 3-4% of training time, and training uses at most 4 million steps/s, which a CPU already supplies.
+- **Training does not need it:** PPO on all three environments gets at most 1.9-3.0x faster than with 16 parallel instances (ideal: 256x at 4,096) and stops improving past a few hundred. Each PPO iteration takes about 70 ms regardless of the number of instances, 96% of it in the neural network; the simulator takes only 3-4%, so training uses at most 4 million steps/s, which a CPU already supplies.
 
 <p align="center"><img src="assets/throughput.png" width="700" alt="Steps per second vs number of parallel instances"></p>
 
@@ -61,5 +61,5 @@ Python use: `from cudagym import CudaVecEnv; env = CudaVecEnv("CartPole", 4096)`
 | `src/bench_gpu.c`, `src/bench_cpu.c` | GPU and CPU (serial/OpenMP) benchmarks |
 | `src/viewer.c` | OpenGL/GLUT viewer |
 | `cudagym.py` | Gymnasium `VectorEnv` wrapper (ctypes) |
-| `rl/ppo.py` | Minimal PyTorch PPO used to test how many parallel instances training needs |
+| `rl/ppo.py` | Minimal PyTorch PPO (CleanRL style, normalized observations) used to test how many parallel instances training needs |
 | `tests/`, `bench/`, `results/`, `report/` | Tests, benchmark scripts, raw CSVs, write-up |
